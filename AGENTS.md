@@ -30,11 +30,12 @@ personal forks). Each submodule tracks the **official `coin-or/<repo>` remote**.
 
 ## Branching Convention
 
-> ⚠️ **Work on `master` in every submodule; `next` has been merged into `master`.**
+> ⚠️ **Use `master` as the development branch and PR base in every submodule, not `next`/`stable`.**
 
-The workspace repository itself uses `main`. Each of the five submodules tracks
-`master` on the official upstream repo (`.gitmodules` pins `branch = master`
-for every entry, so `git submodule update --remote` tracks it automatically).
+The workspace itself uses `main`. Each of the five submodules tracks the
+official upstream `master` branch and is checked out on `master` by default
+(`.gitmodules` pins `branch = master` for every entry, so
+`git submodule update --remote` tracks it automatically).
 
 Before starting work in any submodule:
 ```sh
@@ -43,8 +44,8 @@ git checkout master
 git pull --ff-only origin master
 ```
 
-When your change is ready, push directly to `master` on the official repo (or open a
-PR against `master` if project policy requires review):
+For review, create a topic branch from `master` and open a PR against `master`.
+When a direct upstream push is appropriate:
 ```sh
 cd <Project>
 git push origin master
@@ -351,8 +352,10 @@ How it works, per instance:
 3. Prints colored pass/fail progress per instance, then a summary; full Cbc
    log + validator output is printed for every failure.
 
-Runs automatically in CI (`.github/workflows/sanity-tests.yml` in Cbc) on
-every push/PR to `next`.
+The dedicated CI workflow (`.github/workflows/sanity-tests.yml` in Cbc)
+currently runs on pushes/PRs to `next`, not `master`. Run the relevant regression
+tests locally for `master` changes; changing the workspace's development branch
+does not change that workflow's triggers.
 
 ### Testing the C interface directly — `mip-c-solve`
 
@@ -577,14 +580,17 @@ Tool: `Cbc/test/cbc_pdi.py` (`run`, `analyze`, `compare`, `plot`, `explain`,
   model, on every incumbent, on a significant dual-bound change
   (`-progressMinChange`) and as a `tick` heartbeat after `-progressInterval`
   seconds (default 1, 0 disables) without either.
-  It is complete for any `-threads`. CSVs from binaries before this change are
-  thin with `-threads N≥1`, so `analyze --events auto` (default) still reads the
-  timestamped log for those; use `--events csv` to force the CSV. Do not mix
-  sources when comparing.
+  It is complete for any `-threads` in current binaries. CSVs from older
+  binaries can be thin with multiple threads, so `analyze --events auto`
+  (default) reads the timestamped log for runs with `-threads` greater than 1.
+  Use `--events csv` with `analyze` or `run-miplib-pdi` to force CSVs from
+  current binaries. Do not mix sources when comparing.
 - **Noise:** results under heavy parallelism are noisy (two identical controls
-  differ by ≈0.0003 PDI; single instances can swing much more). Always run a
-  control twice, and for small instance sets repeat with different
-  `-randomCbcSeed`/`-randomSeed` values and use the same seeds for all variants.
+  differ by ≈0.0003 PDI; single instances can swing much more). For benchmark
+  sets with hundreds of instances, run each binary/parameter setting once over
+  the same instances; repeated full-set controls are not required by default.
+  For small instance sets or ambiguous results, repeat with different
+  `-randomCbcSeed`/`-randomSeed` values. Use matching seeds for all variants.
   Do not trust per-class conclusions from classes with <~15 instances.
 - **Method:** freeze the binaries (copy `cbc`) so later rebuilds do not alter
   running experiments; screen one-factor variants, combine winners, then
@@ -592,6 +598,56 @@ Tool: `Cbc/test/cbc_pdi.py` (`run`, `analyze`, `compare`, `plot`, `explain`,
   `CbcProblemClassifier` class first, then broader. Keep every tuned value a
   user-overridable parameter with an `auto` default. Long, highly parallel runs
   belong on `hal`.
+
+`cbc_pdi.py compare` reports both mean PDI and solve-time **SGM**. SGM uses
+the standard 1-second shift, counts time to proof for optimal/infeasible runs,
+and charges unresolved runs their common horizon `T`; compare experiments with
+the same time limit and report the proven-optimal and no-solution counts too.
+
+### Full MIPLIB experiments on hal
+
+The full benchmark set is `/home/haroldo/inst/miplib/2017+spp` (403
+`*.mps.gz` instances). Use `./run-miplib-pdi` (GNU parallel required) to run
+and analyze it; it writes per-instance logs/progress CSVs and `pdi.tsv`, then
+reports mean PDI and solve SGM:
+
+**Resource limits:** use `-maxNodes 15000000` per instance by default for
+experiments to limit branch-and-bound tree growth and reduce the risk of
+memory exhaustion. This is not a hard memory cap: monitor available RAM and
+reduce concurrency if necessary. On `hal`, use a **5-hour (18000-second)
+per-instance time limit** by default, since its cores are slower than typical
+desktop cores. Keep both limits identical across compared settings.
+
+```sh
+./run-miplib-pdi --name rins-before --cbc /path/to/frozen/cbc \
+  --sec 18000 --threads 4 --jobs 32 \
+  --args "-randomSeed 1 -randomCbcSeed 1"
+python3 Cbc/test/cbc_pdi.py compare \
+  before=/home/haroldo/experiments/cbc/miplib/rins-before \
+  after=/home/haroldo/experiments/cbc/miplib/rins-after
+```
+
+For long runs on `hal`, launch detached after creating the parent directory:
+
+```sh
+mkdir -p /home/haroldo/experiments/cbc/miplib
+nohup ./run-miplib-pdi --name rins-after --cbc /path/to/frozen/cbc \
+  --sec 18000 --threads 4 --jobs 32 \
+  --args "-randomSeed 1 -randomCbcSeed 1" \
+  > /home/haroldo/experiments/cbc/miplib/rins-after.driver.log 2>&1 </dev/null &
+```
+
+**Isolation is mandatory:** never build in or write experiment outputs under
+`/home/haroldo/dev/cbc-workspace`; it may contain unrelated active work. Make a
+fresh source/build tree under `/home/haroldo/experiments/cbc/<topic>`, apply
+only the patch being tested, and install to a prefix inside that tree. Freeze
+each resulting binary in a separate experiment directory before launching
+runs. Use the same binary settings, seeds, thread count, node limit, and horizon
+for before and after; default concurrency is 32 instances × 4 CBC threads
+(up to 128 solver threads),
+but lower `--jobs` if memory use requires it. Each `--name` must be new because
+the runner refuses to reuse an existing output directory. Monitor the driver
+log and per-instance progress files periodically.
 
 ### Other projects
 
