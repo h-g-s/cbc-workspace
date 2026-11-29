@@ -32,10 +32,10 @@ personal forks). Each submodule tracks the **official `coin-or/<repo>` remote**.
 
 > ⚠️ **Use `master` as the development branch and PR base in every submodule, not `next`/`stable`.**
 
-The workspace itself uses `main`. Each of the five submodules tracks the
-official upstream `master` branch and is checked out on `master` by default
-(`.gitmodules` pins `branch = master` for every entry, so
-`git submodule update --remote` tracks it automatically).
+The workspace itself uses `main`. `.gitmodules` sets `branch = master` for
+each submodule, so `git submodule update --remote` selects upstream `master`.
+Submodule updates normally leave a detached HEAD; check out `master` before
+starting development.
 
 Before starting work in any submodule:
 ```sh
