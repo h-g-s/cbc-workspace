@@ -699,6 +699,16 @@ user set `-feas`. Each call stops deterministically: after a work budget
 the time limit is only a safety cap. The document also covers the offline tuning driver
 `Cbc/test/spp-grasp-bench`, the tuning results, and open problems (rmp18).
 
+## Conflict-aware knapsack covers — `-knapsackConflict`
+
+`KNAPSACK-CONFLICT-COVER.md` covers the cover by disjoint cliques extension
+of `CglKnapsackCover` (`-knapsackConflict off|post|pre|both`,
+`-knapsackConflictTol`). Knapsack items whose literals form a clique are
+merged into one virtual item with the lightest member's weight, and the
+existing cover finders and lifting run unchanged on that virtual knapsack.
+The document also covers the validation (unit test, exact Python-MIP oracle,
+random knapsack-with-conflicts instances) and the results.
+
 ## Debugging invalid cuts, false infeasibility, and missing optimal solutions
 
 A distinct class of bug from ordinary crashes: a cut generator emits a row cut
