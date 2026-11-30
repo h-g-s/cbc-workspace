@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Run and analyze a detached-friendly PDI experiment on a flat MIPLIB directory.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PDI="$ROOT/Cbc/test/cbc_pdi.py"
+INSTANCES="${MIPLIB_INSTANCES:-$HOME/inst/miplib/2017+spp}"
+CBC="${CBC:-$HOME/prog/cbc/bin/cbc}"
+NAME=""
+OUT=""
+SEC=18000
+NODES=15000000
+THREADS=4
+JOBS=32
+EVENTS=auto
+EXTRA_ARGS=""
+DRY_RUN=0
+PATTERNS=()
+
+usage() {
+  cat <<EOF
+Usage: $0 --name NAME [options] [instance-glob ...]
+
+Run all <name>.mps.gz files in the MIPLIB directory, then analyze PDI and
+shifted-geometric-mean solve time. The default output root is
+\$HOME/experiments/cbc/miplib/NAME; an existing output directory is never reused.
+
+Options:
+  --name NAME          Experiment label (letters, digits, dot, underscore, dash)
+  --cbc PATH           Cbc executable (default: \$HOME/prog/cbc/bin/cbc)
+  --instances DIR      Flat directory of MIPLIB *.mps.gz files
+  --out DIR            Output directory (must not already exist)
+  --sec SECONDS        Common per-instance limit and PDI horizon (default: 18000)
+  --nodes N            Per-instance node limit (default: 15000000)
+  --threads N          CBC threads per instance (default: 4; use 0 for serial)
+  --jobs N             Concurrent instances (default: 32)
+  --events SOURCE      PDI event source: auto, csv, or log (default: auto)
+  --args "FLAGS"       Additional Cbc command-line arguments
+  --dry-run            Print the command without creating output or running Cbc
+  -h, --help           Show this help
+
+Examples:
+  $0 --name rins-before --cbc /path/to/cbc --sec 18000 --threads 4 --jobs 32
+  mkdir -p \$HOME/experiments/cbc/miplib
+  nohup $0 --name rins-after --cbc /path/to/cbc --sec 18000 --threads 4 --jobs 32 \\
+    > \$HOME/experiments/cbc/miplib/rins-after.driver.log 2>&1 </dev/null &
+EOF
+}
+
+while (($#)); do
+  case "$1" in
+    --name) NAME=$2; shift 2 ;;
+    --cbc) CBC=$2; shift 2 ;;
+    --instances) INSTANCES=$2; shift 2 ;;
+    --out) OUT=$2; shift 2 ;;
+    --sec) SEC=$2; shift 2 ;;
+    --nodes) NODES=$2; shift 2 ;;
+    --threads) THREADS=$2; shift 2 ;;
+    --jobs) JOBS=$2; shift 2 ;;
+    --events) EVENTS=$2; shift 2 ;;
+    --args) EXTRA_ARGS=$2; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    *) PATTERNS+=("$1"); shift ;;
+  esac
+done
+
+if [[ ! "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "Error: provide --name with letters, digits, dot, underscore, or dash." >&2
+  exit 2
+fi
+if [[ "$EVENTS" != auto && "$EVENTS" != csv && "$EVENTS" != log ]]; then
+  echo "Error: --events must be auto, csv, or log." >&2
+  exit 2
+fi
+if [[ ! -x "$CBC" ]]; then
+  echo "Error: Cbc executable not found or not executable: $CBC" >&2
+  exit 1
+fi
+if [[ ! -d "$INSTANCES" ]]; then
+  echo "Error: MIPLIB instance directory not found: $INSTANCES" >&2
+  exit 1
+fi
+if [[ ! -f "$PDI" ]]; then
+  echo "Error: cbc_pdi.py not found at $PDI" >&2
+  exit 1
+fi
+
+OUT="${OUT:-$HOME/experiments/cbc/miplib/$NAME}"
+if [[ -e "$OUT" ]]; then
+  echo "Error: output already exists; choose a fresh experiment name or --out: $OUT" >&2
+  exit 1
+fi
+
+run=(python3 "$PDI" --data-dir "$ROOT/Cbc/test/mip-sanity-data" run
+  --out "$OUT" --cbc "$CBC" --sec "$SEC" --nodes "$NODES" --threads "$THREADS" --jobs "$JOBS"
+  --inst-dir "$INSTANCES")
+if [[ -n "$EXTRA_ARGS" ]]; then
+  run+=("--args=$EXTRA_ARGS")
+fi
+run+=("${PATTERNS[@]}")
+
+if ((DRY_RUN)); then
+  printf 'Output: %s\n' "$OUT"
+  printf 'Command:'
+  printf ' %q' "${run[@]}"
+  printf '\n'
+  exit 0
+fi
+
+mkdir -p "$(dirname -- "$OUT")"
+mkdir "$OUT"
+{
+  printf 'name=%s\ncbc=%s\ninstances=%s\nsec=%s\nnodes=%s\nthreads=%s\njobs=%s\nevents=%s\nargs=%s\n' \
+    "$NAME" "$CBC" "$INSTANCES" "$SEC" "$NODES" "$THREADS" "$JOBS" "$EVENTS" "$EXTRA_ARGS"
+  printf 'patterns='
+  printf '%s ' "${PATTERNS[@]}"
+  printf '\n'
+} > "$OUT/experiment.txt"
+
+"${run[@]}"
+python3 "$PDI" --data-dir "$ROOT/Cbc/test/mip-sanity-data" analyze --sec "$SEC" --events "$EVENTS" "$OUT"
