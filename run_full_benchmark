@@ -20,6 +20,7 @@
 #   <instance>.sol             — solution file (only present when a feasible solution was found)
 #   <instance>.validate.log    — cbc_validate_sol output
 #   <instance>.stats.csv       — CBC -writeStat statistics (per instance)
+#   <instance>.progress.csv    — CBC progress events (with --progress-csv)
 #   stats.csv                  — merged -writeStat statistics for all instances
 #   <instance>.vg.log          — valgrind report (when --valgrind is used)
 #   <instance>.err              — extracted error snippet (sanitizer / wrong obj / crash / invalid sol)
@@ -95,6 +96,7 @@
 #   --env KEY=VAL        Extra environment variable for each run (repeatable)
 #   --opts FLAG          Extra CBC flag before -solve (repeatable)
 #                        e.g. --opts "-rens 1000" --opts "-rounding both"
+#   --progress-csv       Save a separate progress CSV for each instance
 #   --gap-rel-tol PCT    Relative tolerance used when cross-checking a claimed-
 #                        optimal objective against the best-known value
 #                        (default: 1e-4, matching cbc's own default ratioGap)
@@ -145,6 +147,7 @@ VG_TOOL=""
 VG_SUPPS=()
 EXTRA_ENV=()
 CBC_EXTRA_OPTS=()
+PROGRESS_CSV=0
 DRY_RUN=0
 PATTERNS=()
 GAP_REL_TOL_OVERRIDE=""
@@ -165,6 +168,7 @@ while [[ $# -gt 0 ]]; do
     --vg-supp)        VG_SUPPS+=("$2");         shift 2 ;;
     --env)            EXTRA_ENV+=("$2");        shift 2 ;;
     --opts)           CBC_EXTRA_OPTS+=("$2");   shift 2 ;;
+    --progress-csv)   PROGRESS_CSV=1;            shift   ;;
     --gap-rel-tol)    GAP_REL_TOL_OVERRIDE="$2"; shift 2 ;;
     --gap-abs-tol)    GAP_ABS_TOL_OVERRIDE="$2"; shift 2 ;;
     --dry-run)        DRY_RUN=1;                shift   ;;
@@ -310,7 +314,7 @@ ASLR_WRAP_STR="${ASLR_WRAP[*]+"${ASLR_WRAP[*]}"}"
 
 export CBC_BIN VALIDATOR OUTDIR THREADS TIMELIMIT OVERTIME_GRACE INSTANCES_DIR MIPS_DIR BKS_FORMAT
 export VG_TOOL VG_SUPPS_STR EXTRA_ENV_STR CBC_EXTRA_OPTS_STR ASLR_WRAP_STR
-export REL_TOL ABS_TOL GAP_REL_TOL GAP_ABS_TOL DRY_RUN USE_COLOR CBC_STATS_MODE
+export REL_TOL ABS_TOL GAP_REL_TOL GAP_ABS_TOL DRY_RUN USE_COLOR CBC_STATS_MODE PROGRESS_CSV
 
 # ── Helper: objective within the gap tolerance of an exact reference ─────────
 # Uses GAP_REL_TOL/GAP_ABS_TOL (cbc's own gap defaults, see above), not the
@@ -396,9 +400,11 @@ run_instance() {
   local vg_logfile="$OUTDIR/${name}.vg.log"
   local resultfile="$OUTDIR/${name}.result"
   local csv_statsfile="$OUTDIR/${name}.stats.csv"
+  local progressfile="$OUTDIR/${name}.progress.csv"
   local solutionfile="$OUTDIR/${name}.sol"
   local validatelog="$OUTDIR/${name}.validate.log"
   rm -f "$csv_statsfile" "$solutionfile" "$logfile" "$errfile" "$vg_logfile" "$resultfile" "$validatelog"
+  [[ "$PROGRESS_CSV" -eq 1 ]] && rm -f "$progressfile"
 
   # Reconstruct the ASLR-disabling wrapper array (see ASLR_WRAP_STR export above).
   local aslr_wrap=()
@@ -485,6 +491,7 @@ run_instance() {
 
   local cmd=("${aslr_wrap[@]}" "${vg_cmd[@]}" "$CBC_BIN" "$mps" "${thread_args[@]}" "-seconds=${time_limit}" "${node_args[@]}")
   [[ ${#cbc_extra[@]} -gt 0 ]] && cmd+=("${cbc_extra[@]}")
+  [[ "$PROGRESS_CSV" -eq 1 ]] && cmd+=("-progressCsv" "$progressfile")
   cmd+=("-solve")
   [[ "$CBC_STATS_MODE" == "writeStat" ]] && cmd+=("-writeStat" "$csv_statsfile")
   cmd+=("-solu" "$solutionfile" "-quit")

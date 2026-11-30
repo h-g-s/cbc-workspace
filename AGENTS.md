@@ -764,6 +764,11 @@ existing cover finders and lifting run unchanged on that virtual knapsack.
 The document also covers the validation (unit test, exact Python-MIP oracle,
 random knapsack-with-conflicts instances) and the results.
 
+`-knapsackExtraCuts on` (default `off`, see `ROOT-FIXTURES.md`) adds root-only
+ratio-greedy covers with Souli/GNS lifting from
+`CglKnapsackCoverExperimental`. It is independent of `-knapsackConflict`; the
+conflict settings apply to either knapsack generator.
+
 ## Debugging invalid cuts, false infeasibility, and missing optimal solutions
 
 A distinct class of bug from ordinary crashes: a cut generator emits a row cut
