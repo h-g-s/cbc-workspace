@@ -606,8 +606,8 @@ the same time limit and report the proven-optimal and no-solution counts too.
 
 ### Full MIPLIB experiments on hal
 
-The full benchmark set is `/home/haroldo/inst/miplib/2017+spp` (403
-`*.mps.gz` instances). Use `./run-miplib-pdi` (GNU parallel required) to run
+The full benchmark set is `/home/haroldo/inst/miplib/2017+spp` (404
+`*.mps.gz` instances as of December 2026). Use `./run-miplib-pdi` to run
 and analyze it; it writes per-instance logs/progress CSVs and `pdi.tsv`, then
 reports mean PDI and solve SGM:
 
@@ -648,6 +648,116 @@ for before and after; default concurrency is 32 instances × 4 CBC threads
 but lower `--jobs` if memory use requires it. Each `--name` must be new because
 the runner refuses to reuse an existing output directory. Monitor the driver
 log and per-instance progress files periodically.
+
+**Memory-aware dispatch:** `./run-miplib-pdi --measure-memory` records each CBC
+process's peak RSS in `resources/<instance>.tsv` (not separate child processes).
+Build a reservations table from one or more measured experiments with
+`python3 Cbc/test/cbc_pdi.py memory-estimates --factor 1.5 --out estimates.tsv EXP1 EXP2`.
+Choose the factor for the experiment; a short run or timeout may underestimate
+later memory growth. The table includes sample and partial-sample counts.
+Pass `--memory-budget-gib`, `--memory-estimates estimates.tsv`,
+`--unknown-memory-gib` and `--min-available-gib` together to use the Linux
+memory-aware dispatcher instead of GNU parallel. It runs up to `--jobs`, admits
+jobs only if their estimated reservations fit the budget and available-memory
+reserve, and writes `dispatch.tsv` and per-minute live RSS, available-memory
+and load-average samples in `memory-samples.tsv`;
+the resolved estimates are in
+`parallel-config.json`. Unknown instances use the explicitly provided estimate.
+Reservations are **not caps**: running jobs can exceed them, and are not
+stopped when memory falls. Monitor actual use and select conservative estimates.
+The runner records the host and frozen binary checksum in `hardware.json`.
+PDI runs do not independently validate solutions; perform validation separately.
+
+On 2026-12-02, `hal` had 128 single-threaded Neoverse-N1 cores, 250 GiB RAM,
+and no swap; `artemis` had 16 Ryzen 9950X3D2 cores / 32 logical CPUs, 91 GiB
+RAM, and 8 GiB swap. Both have the 404-instance set and systemd user lingering.
+These are shared machines: inspect current availability before a run. Do not
+assume equivalent performance across hosts, and account for differing load and
+dispatch when comparing PDI or SGM.
+
+**Experiment sequences:** `Cbc/test/cbc_experiments.py` runs the first JSON
+configuration as baseline, then each following configuration sequentially.
+For example, after building `Cbc/test/cbc_validate_sol` and obtaining a
+conservative estimates table, create a JSON manifest:
+
+```json
+{
+  "binary": "/path/to/frozen/cbc",
+  "validator": "/path/to/cbc_validate_sol",
+  "data_dir": "/path/to/reference-data",
+  "instances_dir": "/home/haroldo/inst/miplib/2017+spp",
+  "output": "/home/haroldo/experiments/cbc/example-sequence",
+  "seconds": 18000, "nodes": 15000000, "threads": 0, "jobs": 100,
+  "memory": {
+    "estimates": "/path/to/estimates.tsv",
+    "budget_gib": 160, "unknown_gib": 20, "min_available_gib": 40
+  },
+  "common_args": ["-randomSeed", "1", "-randomCbcSeed", "1"],
+  "configs": [
+    {"name": "baseline", "args": ["-knapsackConflict", "off"]},
+    {"name": "variant", "args": ["-knapsackConflict", "both"]}
+  ]
+}
+```
+
+Budget values above are illustrative, not validated recommendations.
+For gradual, live-memory admission, add `"mode": "live"`,
+`"max_large_jobs": 3`, `"resume_available_gib": 60` and
+`"launch_interval_seconds": 1` to `memory`. In this mode, `budget_gib`
+limits projected *additional* growth, not RSS already reflected in
+`MemAvailable`. Each active worker reserves the greater of `unknown_gib` or
+its estimate minus its current process-tree RSS; a new worker reserves its
+full estimate. Estimates above `unknown_gib` identify suspected large jobs.
+Admissions pause at `min_available_gib` and resume at `resume_available_gib`;
+one job starts per interval. RSS is checked approximately once per second,
+but even this mode cannot prevent sudden growth from exhausting memory.
+Before reusing a manifest, regenerate per-instance estimates from completed
+measured baseline and variant runs; use the maximum observed peak across
+configurations with an explicit safety factor. Unknown/short-run estimates
+are not reliable upper bounds. In the December 2026 knapsack sequence,
+`ivu06-big` peaked near 33 GiB despite a 6 GiB estimate, the two large
+protein-design instances peaked near 28/22 GiB despite 8 GiB estimates,
+and `neos-631710` reached 19 GiB with the 1 GiB unknown estimate.
+
+Do not diagnose underfilled concurrency from `MemAvailable` alone. The live
+policy reserves at least `unknown_gib` of *future growth for every active
+worker*, including workers already above their estimates. With 90 workers
+and `unknown_gib=1`, that is at least 90 GiB in addition to the host reserve.
+The knapsack sequence averaged about 87 active jobs while work was pending,
+despite never falling below 83 GiB available; replaying the samples showed
+the growth-reservation test, not the three-large-job cap, usually blocked
+admission. Diagnose the blocking condition before changing limits.
+`unknown_gib` also determines which estimates count as large jobs, so lowering
+it changes more than the growth floor. Keep the host reserve and hysteresis
+unless new measurements justify changing them. When monitoring growth,
+compare samples from the same wave and PID, not only the instance name.
+
+Set BLAS/OpenMP thread limits explicitly for serial benchmark waves, and
+keep them unchanged across all configurations.
+`data_dir/bks.tsv` must include `instance`, `status`, `objective`, `sense`
+columns, with the sense supplied even when the objective is unknown. A
+`best_known` reference is not assumed to be a proven optimum. Relative paths
+resolve relative to the manifest. `instances` optionally lists selected names.
+The manager checksums the selected MPS files, reference data, estimates,
+binary, validator and runner; interleaves
+high- and low-reservation instances; collects stats, solutions and peak RSS;
+validates each solution; and writes `comparison.txt` plus per-instance
+`instance-comparison.tsv`. `tightened` is CBC's root-after-cuts statistic,
+and objective comparisons remain claims when a certified reference is absent.
+By default it stops dispatching on failure but lets already-running jobs finish.
+For independent benchmark waves, explicitly use `--continue-on-failure` to
+preserve failed-instance markers, drain the current wave and attempt later
+waves. Failures are not silently retried or converted to validated results;
+an incomplete sequence still exits nonzero and withholds automatic comparison.
+Infrastructure/checksum errors remain fatal. Resume
+with `python3 Cbc/test/cbc_experiments.py MANIFEST --resume`; failed jobs
+require `--resume --retry-failed`. Partial attempts are archived. Checksum
+changes or altered completed artifacts block resumption. For a persistent
+server launch, run the manager under a uniquely named `systemd-run --user`
+unit and inspect its journal. Memory reservations are not hard limits, and
+validation memory is not included in the solver RSS estimates. Shared
+libraries and files referenced only by CBC arguments are not checksummed;
+freeze and record those separately.
 
 ### Other projects
 
